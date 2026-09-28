@@ -198,7 +198,7 @@ func (s *controllingSelector) HandleSuccessResponse(
 	if !s.agent.validatesPair(pair, pendingRequest) {
 		return
 	}
-	s.agent.handleSPEDResponse(message, pendingRequest, remote)
+	s.agent.handleSPEDResponse(message, pendingRequest, pair)
 
 	pair.state = CandidatePairStateSucceeded
 	s.log.Tracef("Found valid candidate pair: %s", pair)
@@ -446,7 +446,7 @@ func (s *controlledSelector) HandleSuccessResponse( //nolint:cyclop
 	if !s.agent.validatesPair(pair, pendingRequest) {
 		return
 	}
-	s.agent.handleSPEDResponse(message, pendingRequest, remote)
+	s.agent.handleSPEDResponse(message, pendingRequest, pair)
 
 	pair.state = CandidatePairStateSucceeded
 	s.log.Tracef("Found valid candidate pair: %s", pair)
