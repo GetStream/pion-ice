@@ -40,6 +40,9 @@ type bindingRequest struct {
 	isUseCandidate  bool
 	isPadded        bool
 	nominationValue *uint32 // Tracks nomination value for renomination requests
+	spedSent        bool    // The request carried SPED attributes.
+	spedDataSent    bool    // The request carried a DTLS-in-STUN attribute.
+	spedDataCRC     uint32  // CRC-32 of that DTLS datagram.
 }
 
 // Agent represents the ICE agent.
@@ -192,6 +195,10 @@ type Agent struct {
 	lastRenominationTime  time.Time
 
 	turnClientFactory func(*turn.ClientConfig) (turnClient, error)
+
+	// DTLS handshake embedded in STUN (SPED), off unless EnableSPED is called.
+	sped      spedSession
+	spedCheck chan struct{}
 }
 
 // NewAgent creates a new Agent.
@@ -367,6 +374,7 @@ func createAgentBase(config *AgentConfig) (*Agent, error) {
 		mDNSName:                        mDNSName,
 		gatherCandidateCancel:           func() {},
 		forceCandidateContact:           make(chan bool, 1),
+		spedCheck:                       make(chan struct{}, 1),
 		interfaceFilter:                 config.InterfaceFilter,
 		ipFilter:                        config.IPFilter,
 		remoteIPFilter:                  config.RemoteIPFilter,
@@ -661,6 +669,9 @@ func (a *Agent) startConnectivityChecks(isControlling bool, remoteUfrag, remoteP
 
 		a.requestConnectivityCheck()
 		go a.connectivityChecks() //nolint:contextcheck
+		if a.sped.load() != SPEDStateDisabled && !a.lite {
+			go a.spedChecks() //nolint:contextcheck
+		}
 	})
 }
 
@@ -779,6 +790,7 @@ func (a *Agent) setSelectedPair(pair *CandidatePair) {
 		var nilPair *CandidatePair
 		a.selectedPair.Store(nilPair)
 		a.log.Tracef("Unset selected candidate pair")
+		a.spedPairsReset()
 
 		return
 	}
@@ -786,6 +798,8 @@ func (a *Agent) setSelectedPair(pair *CandidatePair) {
 	pair.nominated = true
 	a.selectedPair.Store(pair)
 	a.log.Tracef("Set selected candidate pair: %s", pair)
+
+	a.spedPairSelected()
 
 	// Signal connected: notify any Connect() calls waiting on onConnected
 	a.onConnectedOnce.Do(func() { close(a.onConnected) })
@@ -1702,7 +1716,7 @@ func (a *Agent) sendBindingRequest(msg *stun.Message, local, remote Candidate) {
 	}
 
 	a.invalidatePendingBindingRequests(time.Now())
-	a.pendingBindingRequests = append(a.pendingBindingRequests, bindingRequest{
+	request := bindingRequest{
 		timestamp:       time.Now(),
 		transactionID:   msg.TransactionID,
 		destination:     remote.addrPort(),
@@ -1711,7 +1725,9 @@ func (a *Agent) sendBindingRequest(msg *stun.Message, local, remote Candidate) {
 		isUseCandidate:  msg.Contains(stun.AttrUseCandidate),
 		isPadded:        msg.Contains(stun.AttrPadding),
 		nominationValue: nominationValue,
-	})
+	}
+	a.spedRequestSent(msg, &request)
+	a.pendingBindingRequests = append(a.pendingBindingRequests, request)
 
 	if pair := a.findPair(local, remote); pair != nil {
 		pair.UpdateRequestSent()
@@ -1743,6 +1759,7 @@ func (a *Agent) sendBindingSuccess(req *stun.Message, local, remote Candidate) {
 		// The remote's padded check then also tests our direction, at the size we send.
 		attributes = append(attributes, paddingAttr(a.paddedCheckSize))
 	}
+	attributes = a.appendSPEDAttributes(attributes)
 	attributes = append(attributes,
 		stun.NewShortTermIntegrity(a.localPwd),
 		stun.Fingerprint)
@@ -1991,7 +2008,11 @@ func (a *Agent) handleInboundRequest(
 		return nil, false
 	}
 
+	spedEvaluate := a.handleSPEDRequest(msg, local, remoteCandidate)
+
 	a.getSelector().HandleBindingRequest(msg, local, remoteCandidate)
+
+	a.spedRequestHandled(spedEvaluate)
 
 	return remoteCandidate, true
 }
@@ -2346,6 +2367,7 @@ func (a *Agent) sendNominationRequest(pair *CandidatePair, nominationValue uint3
 		a.log.Tracef("Sending renomination request from %s to %s with nomination value %d",
 			pair.Local, pair.Remote, nominationValue)
 	}
+	attributes = a.appendSPEDAttributes(attributes)
 
 	attributes = append(attributes,
 		stun.NewShortTermIntegrity(a.remotePwd),
