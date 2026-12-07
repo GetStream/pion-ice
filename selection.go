@@ -98,6 +98,7 @@ func (s *controllingSelector) nominatePair(pair *CandidatePair) {
 		AttrControlling(s.agent.tieBreaker),
 		PriorityAttr(pair.Local.prflxPriority()),
 	}
+	attributes = s.agent.appendSPEDAttributes(attributes)
 	attributes = append(attributes,
 		stun.NewShortTermIntegrity(s.agent.remotePwd),
 		stun.Fingerprint)
@@ -163,11 +164,11 @@ func (a *Agent) handleBindingRequestWithCustomHandler(
 }
 
 func (s *controllingSelector) HandleSuccessResponse(
-	m *stun.Message, local, remote Candidate, remoteAddr netip.AddrPort,
+	message *stun.Message, local, remote Candidate, remoteAddr netip.AddrPort,
 ) {
-	ok, pendingRequest, rtt := s.agent.handleInboundBindingSuccess(m.TransactionID)
+	ok, pendingRequest, rtt := s.agent.handleInboundBindingSuccess(message.TransactionID)
 	if !ok {
-		s.log.Warnf("Discard success response from (%s), unknown TransactionID 0x%x", remote, m.TransactionID)
+		s.log.Warnf("Discard success response from (%s), unknown TransactionID 0x%x", remote, message.TransactionID)
 
 		return
 	}
@@ -197,6 +198,7 @@ func (s *controllingSelector) HandleSuccessResponse(
 	if !s.agent.validatesPair(pair, pendingRequest) {
 		return
 	}
+	s.agent.handleSPEDResponse(message, pendingRequest, pair)
 
 	pair.state = CandidatePairStateSucceeded
 	s.log.Tracef("Found valid candidate pair: %s", pair)
@@ -217,6 +219,14 @@ func (s *controllingSelector) HandleSuccessResponse(
 	}
 
 	pair.UpdateRoundTripTime(rtt)
+
+	// Nominate as soon as a check succeeds on a nominatable pair, instead of on the next
+	// connectivity check tick. A lite peer never sends checks of its own that would
+	// trigger it earlier, so without this nomination can wait up to a whole check interval.
+	if !pendingRequest.isUseCandidate && s.nominatedPair == nil && s.agent.getSelectedPair() == nil &&
+		s.isNominatable(pair.Local) && s.isNominatable(pair.Remote) {
+		s.agent.requestConnectivityCheck()
+	}
 }
 
 func (s *controllingSelector) PingCandidate(local, remote Candidate) {
@@ -230,6 +240,7 @@ func (s *controllingSelector) PingCandidate(local, remote Candidate) {
 	if s.agent.padsChecks(local, remote) {
 		attributes = append(attributes, paddingAttr(s.agent.paddedCheckSize))
 	}
+	attributes = s.agent.appendSPEDAttributes(attributes)
 	attributes = append(attributes,
 		stun.NewShortTermIntegrity(s.agent.remotePwd),
 		stun.Fingerprint)
@@ -385,6 +396,7 @@ func (s *controlledSelector) PingCandidate(local, remote Candidate) {
 	if s.agent.padsChecks(local, remote) {
 		attributes = append(attributes, paddingAttr(s.agent.paddedCheckSize))
 	}
+	attributes = s.agent.appendSPEDAttributes(attributes)
 	attributes = append(attributes,
 		stun.NewShortTermIntegrity(s.agent.remotePwd),
 		stun.Fingerprint)
@@ -400,7 +412,7 @@ func (s *controlledSelector) PingCandidate(local, remote Candidate) {
 }
 
 func (s *controlledSelector) HandleSuccessResponse( //nolint:cyclop
-	m *stun.Message, local, remote Candidate, remoteAddr netip.AddrPort,
+	message *stun.Message, local, remote Candidate, remoteAddr netip.AddrPort,
 ) {
 	//nolint:godox
 	// TODO according to the standard we should specifically answer a failed nomination:
@@ -410,9 +422,9 @@ func (s *controlledSelector) HandleSuccessResponse( //nolint:cyclop
 	// request with an appropriate error code response (e.g., 400)
 	// [RFC5389].
 
-	ok, pendingRequest, rtt := s.agent.handleInboundBindingSuccess(m.TransactionID)
+	ok, pendingRequest, rtt := s.agent.handleInboundBindingSuccess(message.TransactionID)
 	if !ok {
-		s.log.Warnf("Discard message from (%s), unknown TransactionID 0x%x", remote, m.TransactionID)
+		s.log.Warnf("Discard message from (%s), unknown TransactionID 0x%x", remote, message.TransactionID)
 
 		return
 	}
@@ -442,6 +454,7 @@ func (s *controlledSelector) HandleSuccessResponse( //nolint:cyclop
 	if !s.agent.validatesPair(pair, pendingRequest) {
 		return
 	}
+	s.agent.handleSPEDResponse(message, pendingRequest, pair)
 
 	pair.state = CandidatePairStateSucceeded
 	s.log.Tracef("Found valid candidate pair: %s", pair)

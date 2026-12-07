@@ -156,6 +156,14 @@ func (c *Conn) Write(packet []byte) (int, error) {
 
 	pair := c.agent.getSelectedPair()
 	if pair == nil {
+		// Before USE-CANDIDATE nomination arrives (e.g. ICE-lite controlled
+		// agent after SPED DTLS completes, or when USE-CANDIDATE is lost under
+		// packet loss), send application/SRTP traffic over the SPED-proven
+		// direct pair instead of failing with ErrNoCandidatePairs until the
+		// peer's next consent keepalive (~1s later).
+		pair = c.agent.spedDirectPair()
+	}
+	if pair == nil {
 		// Note: the closure must capture p and not pair. Whether a variable
 		// is heap-allocated is a static decision across all code paths, and
 		// the allocation happens where the variable is declared. If we were
