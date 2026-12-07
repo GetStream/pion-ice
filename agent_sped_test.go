@@ -903,6 +903,22 @@ func TestSPEDWriteDTLS(t *testing.T) {
 		_, err := env.agent.WriteDTLS(spedFlight4)
 		require.NoError(t, err)
 	})
+
+	t.Run("ConnWriteOnUsablePairBeforeNomination", func(t *testing.T) {
+		env := newSPEDTestEnv(t, spedTestConfig{lite: true})
+		env.deliverRequest(t, DtlsInStunAckAttribute{})
+		env.conn.take()
+
+		env.agent.SetDTLSHandshakeComplete()
+		require.Nil(t, env.agent.getSelectedPair())
+
+		c := &Conn{agent: env.agent}
+		payload := []byte("srtp-before-use-candidate")
+		n, err := c.Write(payload)
+		require.NoError(t, err)
+		require.Equal(t, len(payload), n)
+		require.Equal(t, [][]byte{payload}, env.conn.take())
+	})
 }
 
 func TestSPEDTriggeredChecks(t *testing.T) {
